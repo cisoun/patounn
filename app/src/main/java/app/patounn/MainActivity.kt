@@ -17,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
@@ -90,15 +91,31 @@ fun App() {
     val contexte = LocalContext.current
     var chats by remember { mutableStateOf(charger(contexte)) }
     var ajout by rememberSaveable { mutableStateOf(false) }
-    if (ajout) Ajout(onFermer = { ajout = false }) { chat ->
-        chats = (chats + chat).sortedByDescending { it.date }
-        sauver(contexte, chats)
-        ajout = false
-    } else Grille(chats) { ajout = true }
+    var photoEdition by rememberSaveable { mutableStateOf<String?>(null) }
+    val chatInitial = chats.find { it.photo == photoEdition }
+    if (ajout || photoEdition != null) {
+        Ajout(chatInitial = chatInitial, onFermer = {
+            ajout = false
+            photoEdition = null
+        }) { chat ->
+            chats = if (chatInitial == null) {
+                (chats + chat).sortedByDescending { it.date }
+            } else {
+                chats.map { if (it.photo == chatInitial.photo) chat else it }
+                    .sortedByDescending { it.date }
+            }
+            sauver(contexte, chats)
+            if (chatInitial != null && chatInitial.photo != chat.photo) {
+                File(dossier(contexte), chatInitial.photo).delete()
+            }
+            ajout = false
+            photoEdition = null
+        }
+    } else Grille(chats, onAjouter = { ajout = true }, onModifier = { photoEdition = it.photo })
 }
 
 @Composable
-fun Grille(chats: List<Chat>, onAjouter: () -> Unit) {
+fun Grille(chats: List<Chat>, onAjouter: () -> Unit, onModifier: (Chat) -> Unit) {
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
         Text("Patounn", style = MaterialTheme.typography.headlineLarge,
             color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 12.dp))
@@ -110,7 +127,7 @@ fun Grille(chats: List<Chat>, onAjouter: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(chats, key = { it.photo }) { chat ->
-                Column {
+                Column(Modifier.clickable { onModifier(chat) }) {
                     AsyncImage(File(dossier(LocalContext.current), chat.photo), "Chat vu : ${chat.lieu}",
                         Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)),
                         contentScale = ContentScale.Crop)
@@ -142,14 +159,19 @@ private fun localiser(c: Context, resultat: (String?) -> Unit) {
 }
 
 @Composable
-fun Ajout(onFermer: () -> Unit, onSauver: (Chat) -> Unit) {
+fun Ajout(chatInitial: Chat? = null, onFermer: () -> Unit, onSauver: (Chat) -> Unit) {
     val c = LocalContext.current
-    var photo by rememberSaveable { mutableStateOf("") }
+    val photoInitiale = chatInitial?.photo.orEmpty()
+    var photo by rememberSaveable(photoInitiale) { mutableStateOf(photoInitiale) }
     var essai by rememberSaveable { mutableStateOf("") }
-    var lieu by rememberSaveable { mutableStateOf("") }
-    var date by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var lieu by rememberSaveable(photoInitiale) { mutableStateOf(chatInitial?.lieu.orEmpty()) }
+    var date by rememberSaveable(photoInitiale) {
+        mutableLongStateOf(chatInitial?.date ?: System.currentTimeMillis())
+    }
 
-    fun effacer(nom: String) { if (nom.isNotEmpty()) File(dossier(c), nom).delete() }
+    fun effacer(nom: String) {
+        if (nom.isNotEmpty() && nom != photoInitiale) File(dossier(c), nom).delete()
+    }
     fun annuler() { effacer(photo); onFermer() }
     fun message(t: String) = Toast.makeText(c, t, Toast.LENGTH_LONG).show()
     BackHandler { annuler() }
@@ -180,7 +202,8 @@ fun Ajout(onFermer: () -> Unit, onSauver: (Chat) -> Unit) {
 
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Nouveau chat", style = MaterialTheme.typography.headlineMedium)
+        Text(if (chatInitial == null) "Nouveau chat" else "Modifier le chat",
+            style = MaterialTheme.typography.headlineMedium)
         if (photo.isNotEmpty()) AsyncImage(File(dossier(c), photo), "Photo du chat",
             Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)),
             contentScale = ContentScale.Crop)
@@ -203,7 +226,9 @@ fun Ajout(onFermer: () -> Unit, onSauver: (Chat) -> Unit) {
             OutlinedButton({ choisirHeure() }) { Text("Changer l’heure") }
         }
         Button({ onSauver(Chat(photo, lieu.trim(), date)) }, Modifier.fillMaxWidth(),
-            enabled = photo.isNotEmpty() && lieu.isNotBlank()) { Text("Enregistrer le chat") }
+            enabled = photo.isNotEmpty() && lieu.isNotBlank()) {
+            Text(if (chatInitial == null) "Enregistrer le chat" else "Enregistrer les modifications")
+        }
         TextButton({ annuler() }, Modifier.fillMaxWidth()) { Text("Annuler") }
     }
 }
