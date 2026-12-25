@@ -45,7 +45,7 @@ import java.io.File
 import java.util.Calendar
 import java.util.Locale
 
-data class Chat(val photo: String, val lieu: String, val date: Long)
+data class Chat(val photo: String, val lieu: String, val date: Long, val nom: String = "")
 
 private fun dossier(c: Context) = File(c.filesDir, "photos").apply { mkdirs() }
 private fun index(c: Context) = android.util.AtomicFile(File(c.filesDir, "chats.json"))
@@ -54,13 +54,19 @@ fun charger(c: Context): List<Chat> {
     if (!index(c).baseFile.exists()) return emptyList()
     val a = JSONArray(String(index(c).readFully()))
     return List(a.length()) { i ->
-        a.getJSONObject(i).let { Chat(it.getString("photo"), it.getString("lieu"), it.getLong("date")) }
+        a.getJSONObject(i).let {
+            Chat(it.getString("photo"), it.getString("lieu"), it.getLong("date"),
+                it.optString("nom", "").trim())
+        }
     }.sortedByDescending { it.date }
 }
 
 fun sauver(c: Context, chats: List<Chat>) {
     val a = JSONArray()
-    chats.forEach { a.put(JSONObject().put("photo", it.photo).put("lieu", it.lieu).put("date", it.date)) }
+    chats.forEach {
+        a.put(JSONObject().put("photo", it.photo).put("lieu", it.lieu)
+            .put("date", it.date).put("nom", it.nom))
+    }
     val f = index(c)
     val flux = f.startWrite()
     try {
@@ -128,9 +134,13 @@ fun Grille(chats: List<Chat>, onAjouter: () -> Unit, onModifier: (Chat) -> Unit)
         ) {
             items(chats, key = { it.photo }) { chat ->
                 Column(Modifier.clickable { onModifier(chat) }) {
-                    AsyncImage(File(dossier(LocalContext.current), chat.photo), "Chat vu : ${chat.lieu}",
+                    AsyncImage(File(dossier(LocalContext.current), chat.photo),
+                        chat.nom.ifBlank { "Chat vu : ${chat.lieu}" },
                         Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)),
                         contentScale = ContentScale.Crop)
+                    if (chat.nom.isNotBlank()) Text(chat.nom, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium)
                     Text(chat.lieu, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(formater(chat.date), style = MaterialTheme.typography.bodySmall)
                 }
@@ -164,6 +174,7 @@ fun Ajout(chatInitial: Chat? = null, onFermer: () -> Unit, onSauver: (Chat) -> U
     val photoInitiale = chatInitial?.photo.orEmpty()
     var photo by rememberSaveable(photoInitiale) { mutableStateOf(photoInitiale) }
     var essai by rememberSaveable { mutableStateOf("") }
+    var nom by rememberSaveable(photoInitiale) { mutableStateOf(chatInitial?.nom.orEmpty()) }
     var lieu by rememberSaveable(photoInitiale) { mutableStateOf(chatInitial?.lieu.orEmpty()) }
     var date by rememberSaveable(photoInitiale) {
         mutableLongStateOf(chatInitial?.date ?: System.currentTimeMillis())
@@ -214,6 +225,8 @@ fun Ajout(chatInitial: Chat? = null, onFermer: () -> Unit, onSauver: (Chat) -> U
                 message("Aucune application photo disponible.")
             }
         }, Modifier.fillMaxWidth()) { Text(if (photo.isEmpty()) "Prendre une photo" else "Reprendre la photo") }
+        OutlinedTextField(nom, { nom = it }, Modifier.fillMaxWidth(),
+            label = { Text("Nom (facultatif)") })
         OutlinedTextField(lieu, { lieu = it }, Modifier.fillMaxWidth(),
             label = { Text("Lieu (adresse ou coordonnées)") })
         TextButton({
@@ -225,7 +238,7 @@ fun Ajout(chatInitial: Chat? = null, onFermer: () -> Unit, onSauver: (Chat) -> U
             OutlinedButton({ choisirDate() }) { Text("Changer la date") }
             OutlinedButton({ choisirHeure() }) { Text("Changer l’heure") }
         }
-        Button({ onSauver(Chat(photo, lieu.trim(), date)) }, Modifier.fillMaxWidth(),
+        Button({ onSauver(Chat(photo, lieu.trim(), date, nom.trim())) }, Modifier.fillMaxWidth(),
             enabled = photo.isNotEmpty() && lieu.isNotBlank()) {
             Text(if (chatInitial == null) "Enregistrer le chat" else "Enregistrer les modifications")
         }

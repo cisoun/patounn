@@ -5,7 +5,7 @@ A small Android app to keep track of the cats you meet in the street. The name c
 ## Features
 
 - Photo grid of your cats, most recent first
-- Add a cat with a photo, a location (typed or from your current position), and a date and time
+- Add a cat with a photo, an optional name, a location (typed or from your current position), and a date and time
 - Tap a cat in the grid to edit its details
 - Data stays on the device: no account, no server
 
