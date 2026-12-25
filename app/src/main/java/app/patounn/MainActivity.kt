@@ -45,203 +45,258 @@ import java.io.File
 import java.util.Calendar
 import java.util.Locale
 
-data class Chat(val photo: String, val lieu: String, val date: Long, val nom: String = "")
+data class Cat(val photo: String, val location: String, val date: Long, val name: String = "")
 
-private fun dossier(c: Context) = File(c.filesDir, "photos").apply { mkdirs() }
-private fun index(c: Context) = android.util.AtomicFile(File(c.filesDir, "chats.json"))
+private fun photosDirectory(context: Context) = File(context.filesDir, "photos").apply { mkdirs() }
+private fun index(context: Context) = android.util.AtomicFile(File(context.filesDir, "cats.json"))
+private fun legacyIndex(context: Context) = File(context.filesDir, "chats.json")
 
-fun charger(c: Context): List<Chat> {
-    if (!index(c).baseFile.exists()) return emptyList()
-    val a = JSONArray(String(index(c).readFully()))
-    return List(a.length()) { i ->
-        a.getJSONObject(i).let {
-            Chat(it.getString("photo"), it.getString("lieu"), it.getLong("date"),
-                it.optString("nom", "").trim())
+fun loadCats(context: Context): List<Cat> {
+    val file = index(context)
+    val source = if (file.baseFile.exists()) file else
+        android.util.AtomicFile(legacyIndex(context))
+    if (!source.baseFile.exists()) return emptyList()
+    val array = JSONArray(String(source.readFully()))
+    return List(array.length()) { i ->
+        array.getJSONObject(i).let {
+            Cat(
+                it.optString("photo", ""),
+                it.optString("location", it.optString("lieu", "")).trim(),
+                it.optLong("date", 0L),
+                it.optString("name", it.optString("nom", "")).trim()
+            )
         }
     }.sortedByDescending { it.date }
 }
 
-fun sauver(c: Context, chats: List<Chat>) {
-    val a = JSONArray()
-    chats.forEach {
-        a.put(JSONObject().put("photo", it.photo).put("lieu", it.lieu)
-            .put("date", it.date).put("nom", it.nom))
+fun saveCats(context: Context, cats: List<Cat>) {
+    val array = JSONArray()
+    cats.forEach {
+        array.put(JSONObject().put("photo", it.photo).put("location", it.location)
+            .put("date", it.date).put("name", it.name))
     }
-    val f = index(c)
-    val flux = f.startWrite()
+    val file = index(context)
+    val stream = file.startWrite()
     try {
-        flux.write(a.toString().toByteArray())
-        f.finishWrite(flux)
+        stream.write(array.toString().toByteArray())
+        file.finishWrite(stream)
     } catch (e: Exception) {
-        f.failWrite(flux)
+        file.failWrite(stream)
         throw e
     }
 }
 
-fun formater(date: Long): String = DateFormat.format("dd.MM.yyyy HH:mm", date).toString()
+fun formatDate(date: Long): String = DateFormat.format("dd.MM.yyyy HH:mm", date).toString()
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val couleurs = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFFFFA45C))
+            val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFFFFA45C))
             else lightColorScheme(primary = Color(0xFFB4530F))
-            MaterialTheme(colorScheme = couleurs) { Surface(Modifier.fillMaxSize()) { App() } }
+            MaterialTheme(colorScheme = colors) { Surface(Modifier.fillMaxSize()) { App() } }
         }
     }
 }
 
 @Composable
 fun App() {
-    val contexte = LocalContext.current
-    var chats by remember { mutableStateOf(charger(contexte)) }
-    var ajout by rememberSaveable { mutableStateOf(false) }
-    var photoEdition by rememberSaveable { mutableStateOf<String?>(null) }
-    val chatInitial = chats.find { it.photo == photoEdition }
-    if (ajout || photoEdition != null) {
-        Ajout(chatInitial = chatInitial, onFermer = {
-            ajout = false
-            photoEdition = null
-        }) { chat ->
-            chats = if (chatInitial == null) {
-                (chats + chat).sortedByDescending { it.date }
+    val context = LocalContext.current
+    var cats by remember { mutableStateOf(loadCats(context)) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var editingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
+    val originalCat = cats.find { it.photo == editingPhoto }
+    if (adding || editingPhoto != null) {
+        AddCat(originalCat = originalCat, onClose = {
+            adding = false
+            editingPhoto = null
+        }, onSave = { cat ->
+            cats = if (originalCat == null) {
+                (cats + cat).sortedByDescending { it.date }
             } else {
-                chats.map { if (it.photo == chatInitial.photo) chat else it }
+                cats.map { if (it.photo == originalCat.photo) cat else it }
                     .sortedByDescending { it.date }
             }
-            sauver(contexte, chats)
-            if (chatInitial != null && chatInitial.photo != chat.photo) {
-                File(dossier(contexte), chatInitial.photo).delete()
+            saveCats(context, cats)
+            if (originalCat != null && originalCat.photo != cat.photo) {
+                File(photosDirectory(context), originalCat.photo).delete()
             }
-            ajout = false
-            photoEdition = null
-        }
-    } else Grille(chats, onAjouter = { ajout = true }, onModifier = { photoEdition = it.photo })
+            adding = false
+            editingPhoto = null
+        }, onRemove = { cat ->
+            cats = cats.filter { it.photo != cat.photo }
+            saveCats(context, cats)
+            File(photosDirectory(context), cat.photo).delete()
+            editingPhoto = null
+        })
+    } else Grid(cats, onAdd = { adding = true }, onEdit = { editingPhoto = it.photo })
 }
 
 @Composable
-fun Grille(chats: List<Chat>, onAjouter: () -> Unit, onModifier: (Chat) -> Unit) {
+fun Grid(cats: List<Cat>, onAdd: () -> Unit, onEdit: (Cat) -> Unit) {
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
         Text("Patounn", style = MaterialTheme.typography.headlineLarge,
             color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(vertical = 12.dp))
-        if (chats.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+        if (cats.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
             Text("Aucun chat pour l’instant. Ajoutez le premier !")
         } else LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp), modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(chats, key = { it.photo }) { chat ->
-                Column(Modifier.clickable { onModifier(chat) }) {
-                    AsyncImage(File(dossier(LocalContext.current), chat.photo),
-                        chat.nom.ifBlank { "Chat vu : ${chat.lieu}" },
+            items(cats, key = { it.photo }) { cat ->
+                Column(Modifier.clickable { onEdit(cat) }) {
+                    AsyncImage(File(photosDirectory(LocalContext.current), cat.photo),
+                        cat.name.ifBlank { "Chat rencontré" },
                         Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)),
                         contentScale = ContentScale.Crop)
-                    if (chat.nom.isNotBlank()) Text(chat.nom, maxLines = 1,
+                    if (cat.name.isNotBlank()) Text(cat.name, maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium)
-                    Text(chat.lieu, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(formater(chat.date), style = MaterialTheme.typography.bodySmall)
+                    if (cat.location.isNotBlank()) Text(cat.location, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    Text(formatDate(cat.date), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
-        Button(onAjouter, Modifier.fillMaxWidth().padding(vertical = 12.dp).height(56.dp)) {
+        Button(onAdd, Modifier.fillMaxWidth().padding(vertical = 12.dp).height(56.dp)) {
             Text("Ajouter un chat")
         }
     }
 }
 
 @SuppressLint("MissingPermission")
-private fun localiser(c: Context, resultat: (String?) -> Unit) {
-    val lm = c.getSystemService(LocationManager::class.java)
-    val precise = c.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+private fun localize(context: Context, result: (String?) -> Unit) {
+    val locationManager = context.getSystemService(LocationManager::class.java)
+    val hasFineLocation = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
         PackageManager.PERMISSION_GRANTED
-    val source = when {
-        lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-        precise && lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-        else -> return resultat(null)
+    val provider = when {
+        locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) ->
+            LocationManager.NETWORK_PROVIDER
+        hasFineLocation && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) ->
+            LocationManager.GPS_PROVIDER
+        else -> return result(null)
     }
-    LocationManagerCompat.getCurrentLocation(lm, source, null as CancellationSignal?,
-        ContextCompat.getMainExecutor(c)) { p ->
-        resultat(p?.let { String.format(Locale.US, "%.5f, %.5f", it.latitude, it.longitude) })
+    LocationManagerCompat.getCurrentLocation(locationManager, provider, null as CancellationSignal?,
+        ContextCompat.getMainExecutor(context)) { location ->
+        result(location?.let {
+            String.format(Locale.US, "%.5f, %.5f", it.latitude, it.longitude)
+        })
     }
 }
 
 @Composable
-fun Ajout(chatInitial: Chat? = null, onFermer: () -> Unit, onSauver: (Chat) -> Unit) {
-    val c = LocalContext.current
-    val photoInitiale = chatInitial?.photo.orEmpty()
-    var photo by rememberSaveable(photoInitiale) { mutableStateOf(photoInitiale) }
-    var essai by rememberSaveable { mutableStateOf("") }
-    var nom by rememberSaveable(photoInitiale) { mutableStateOf(chatInitial?.nom.orEmpty()) }
-    var lieu by rememberSaveable(photoInitiale) { mutableStateOf(chatInitial?.lieu.orEmpty()) }
-    var date by rememberSaveable(photoInitiale) {
-        mutableLongStateOf(chatInitial?.date ?: System.currentTimeMillis())
+fun AddCat(
+    originalCat: Cat? = null,
+    onClose: () -> Unit,
+    onSave: (Cat) -> Unit,
+    onRemove: (Cat) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val initialPhoto = originalCat?.photo.orEmpty()
+    var photo by rememberSaveable(initialPhoto) { mutableStateOf(initialPhoto) }
+    var attemptedPhoto by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable(initialPhoto) { mutableStateOf(originalCat?.name.orEmpty()) }
+    var location by rememberSaveable(initialPhoto) { mutableStateOf(originalCat?.location.orEmpty()) }
+    var date by rememberSaveable(initialPhoto) {
+        mutableLongStateOf(originalCat?.date ?: System.currentTimeMillis())
     }
+    var confirmRemove by rememberSaveable { mutableStateOf(false) }
 
-    fun effacer(nom: String) {
-        if (nom.isNotEmpty() && nom != photoInitiale) File(dossier(c), nom).delete()
+    fun deletePhoto(filename: String) {
+        if (filename.isNotEmpty() && filename != initialPhoto) {
+            File(photosDirectory(context), filename).delete()
+        }
     }
-    fun annuler() { effacer(photo); onFermer() }
-    fun message(t: String) = Toast.makeText(c, t, Toast.LENGTH_LONG).show()
-    BackHandler { annuler() }
+    fun cancel() { deletePhoto(photo); onClose() }
+    fun message(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+    BackHandler { cancel() }
 
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (ok) { effacer(photo); photo = essai } else effacer(essai)
+        if (ok) { deletePhoto(photo); photo = attemptedPhoto } else deletePhoto(attemptedPhoto)
     }
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { reponses ->
-        if (reponses.values.any { it }) localiser(c) {
-            if (it != null) lieu = it else message("Position introuvable. Saisissez le lieu à la main.")
+    ) { responses ->
+        if (responses.values.any { it }) localize(context) {
+            if (it != null) location = it
+            else message("Position introuvable. Saisissez le lieu à la main.")
         } else message("Localisation refusée. Saisissez le lieu à la main.")
     }
 
-    fun choisirDate() {
-        val cal = Calendar.getInstance().apply { timeInMillis = date }
-        DatePickerDialog(c, { _, a, m, j ->
-            cal.set(a, m, j); date = cal.timeInMillis
-        }, cal[Calendar.YEAR], cal[Calendar.MONTH], cal[Calendar.DAY_OF_MONTH]).show()
+    fun chooseDate() {
+        val calendar = Calendar.getInstance().apply { timeInMillis = date }
+        DatePickerDialog(context, { _, year, month, day ->
+            calendar.set(year, month, day); date = calendar.timeInMillis
+        }, calendar[Calendar.YEAR], calendar[Calendar.MONTH], calendar[Calendar.DAY_OF_MONTH]).show()
     }
-    fun choisirHeure() {
-        val cal = Calendar.getInstance().apply { timeInMillis = date }
-        TimePickerDialog(c, { _, h, min ->
-            cal.set(Calendar.HOUR_OF_DAY, h); cal.set(Calendar.MINUTE, min); date = cal.timeInMillis
-        }, cal[Calendar.HOUR_OF_DAY], cal[Calendar.MINUTE], true).show()
+    fun chooseTime() {
+        val calendar = Calendar.getInstance().apply { timeInMillis = date }
+        TimePickerDialog(context, { _, hour, minute ->
+            calendar.set(Calendar.HOUR_OF_DAY, hour)
+            calendar.set(Calendar.MINUTE, minute)
+            date = calendar.timeInMillis
+        }, calendar[Calendar.HOUR_OF_DAY], calendar[Calendar.MINUTE], true).show()
     }
 
     Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(if (chatInitial == null) "Nouveau chat" else "Modifier le chat",
+        Text(if (originalCat == null) "Nouveau chat" else "Modifier le chat",
             style = MaterialTheme.typography.headlineMedium)
-        if (photo.isNotEmpty()) AsyncImage(File(dossier(c), photo), "Photo du chat",
+        if (photo.isNotEmpty()) AsyncImage(File(photosDirectory(context), photo), "Photo du chat",
             Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)),
             contentScale = ContentScale.Crop)
         OutlinedButton({
-            essai = "chat_${System.currentTimeMillis()}.jpg"
-            val uri = FileProvider.getUriForFile(c, "app.patounn.files", File(dossier(c), essai))
+            attemptedPhoto = "cat_${System.currentTimeMillis()}.jpg"
+            val uri = FileProvider.getUriForFile(context, "app.patounn.files",
+                File(photosDirectory(context), attemptedPhoto))
             try { camera.launch(uri) } catch (e: android.content.ActivityNotFoundException) {
                 message("Aucune application photo disponible.")
             }
-        }, Modifier.fillMaxWidth()) { Text(if (photo.isEmpty()) "Prendre une photo" else "Reprendre la photo") }
-        OutlinedTextField(nom, { nom = it }, Modifier.fillMaxWidth(),
+        }, Modifier.fillMaxWidth()) {
+            Text(if (photo.isEmpty()) "Prendre une photo" else "Reprendre la photo")
+        }
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(),
             label = { Text("Nom (facultatif)") })
-        OutlinedTextField(lieu, { lieu = it }, Modifier.fillMaxWidth(),
-            label = { Text("Lieu (adresse ou coordonnées)") })
+        OutlinedTextField(location, { location = it }, Modifier.fillMaxWidth(),
+            label = { Text("Lieu (facultatif)") })
         TextButton({
             permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION))
         }) { Text("Utiliser ma position") }
-        Text("Vu le ${formater(date)}")
+        Text("Vu le ${formatDate(date)}")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({ choisirDate() }) { Text("Changer la date") }
-            OutlinedButton({ choisirHeure() }) { Text("Changer l’heure") }
+            OutlinedButton({ chooseDate() }) { Text("Changer la date") }
+            OutlinedButton({ chooseTime() }) { Text("Changer l’heure") }
         }
-        Button({ onSauver(Chat(photo, lieu.trim(), date, nom.trim())) }, Modifier.fillMaxWidth(),
-            enabled = photo.isNotEmpty() && lieu.isNotBlank()) {
-            Text(if (chatInitial == null) "Enregistrer le chat" else "Enregistrer les modifications")
+        Button({ onSave(Cat(photo, location.trim(), date, name.trim())) }, Modifier.fillMaxWidth(),
+            enabled = photo.isNotEmpty()) {
+            Text(if (originalCat == null) "Enregistrer le chat" else "Enregistrer les modifications")
         }
-        TextButton({ annuler() }, Modifier.fillMaxWidth()) { Text("Annuler") }
+        if (originalCat != null) {
+            TextButton({ confirmRemove = true }, Modifier.fillMaxWidth()) {
+                Text("Supprimer le chat", color = MaterialTheme.colorScheme.error)
+            }
+        }
+        TextButton({ cancel() }, Modifier.fillMaxWidth()) { Text("Annuler") }
+    }
+
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Supprimer ce chat ?") },
+            text = { Text("Cette action supprimera aussi sa photo.") },
+            confirmButton = {
+                TextButton({
+                    confirmRemove = false
+                    deletePhoto(photo)
+                    onRemove(originalCat!!)
+                }) { Text("Supprimer", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton({ confirmRemove = false }) { Text("Annuler") }
+            }
+        )
     }
 }
